@@ -27,6 +27,7 @@ public final class SettingsScreen extends Screen {
 	private Button sizeButton;
 	private Button artButton;
 	private Button enabledButton;
+	private Button lyricsButton;
 
 	private int titleY;
 
@@ -76,7 +77,13 @@ public final class SettingsScreen extends Screen {
 			changed();
 		});
 
-		add(left, top + 156, COLUMN_WIDTH, "Done", b -> this.onClose());
+		lyricsButton = add(left, top + 152, COLUMN_WIDTH, b -> {
+			Config c = MusicWidgetClient.config();
+			c.showLyrics = !c.showLyrics;
+			changed();
+		});
+
+		add(left, top + 180, COLUMN_WIDTH, "Done", b -> this.onClose());
 
 		refresh();
 	}
@@ -130,6 +137,7 @@ public final class SettingsScreen extends Screen {
 		sizeButton.setMessage(Component.literal("Size: " + Character.toUpperCase(size.charAt(0)) + size.substring(1)));
 		artButton.setMessage(Component.literal("Album art: " + (c.showArt ? "On" : "Off")));
 		enabledButton.setMessage(Component.literal("Widget: " + (c.enabled ? "On" : "Off")));
+		lyricsButton.setMessage(Component.literal("Lyrics (Kaiku, large size): " + (c.showLyrics ? "On" : "Off")));
 	}
 
 	private static Component corner(String name, boolean selected) {

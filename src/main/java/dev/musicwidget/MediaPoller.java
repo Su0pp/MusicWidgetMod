@@ -89,12 +89,55 @@ public final class MediaPoller {
 		}
 	}
 
-	MediaState query() throws IOException, InterruptedException {
+	private List<String> baseCommand() {
 		List<String> cmd = new ArrayList<>();
 		cmd.add(playerctl);
 		if (!player.isBlank()) {
 			cmd.add("--player=" + player);
 		}
+		return cmd;
+	}
+
+	/** Sends a transport command to the player: "play-pause", "next" or "previous". Runs in the background. */
+	public void send(String command) {
+		if (!command.equals("play-pause") && !command.equals("next") && !command.equals("previous")) {
+			return;
+		}
+		List<String> cmd = baseCommand();
+		cmd.add(command);
+		Thread t = new Thread(() -> {
+			try {
+				Process process = new ProcessBuilder(cmd)
+						.redirectError(ProcessBuilder.Redirect.DISCARD)
+						.redirectOutput(ProcessBuilder.Redirect.DISCARD)
+						.start();
+				process.getOutputStream().close();
+				if (!process.waitFor(3, TimeUnit.SECONDS)) {
+					process.destroyForcibly();
+				}
+			} catch (IOException e) {
+				log.accept("Could not run '" + playerctl + " " + command + "': " + e.getMessage());
+			} catch (InterruptedException ignored) {
+				Thread.currentThread().interrupt();
+			}
+		}, "musicwidget-command");
+		t.setDaemon(true);
+		t.start();
+	}
+
+	/** Flips the cached playing flag right away so the UI reacts before the next poll confirms it. */
+	public void toggleLocalPlaying() {
+		MediaState s = state;
+		if (s == null) {
+			return;
+		}
+		long now = System.currentTimeMillis();
+		state = new MediaState(s.title(), s.artist(), s.artUrl(),
+				s.currentPositionMicros(now), s.lengthMicros(), !s.playing(), now);
+	}
+
+	MediaState query() throws IOException, InterruptedException {
+		List<String> cmd = baseCommand();
 		cmd.add("metadata");
 		cmd.add("--format");
 		cmd.add(FORMAT);

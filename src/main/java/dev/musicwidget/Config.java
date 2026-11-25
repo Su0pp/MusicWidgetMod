@@ -33,6 +33,12 @@ public final class Config {
 	public int offsetX = 6;
 	public int offsetY = 6;
 
+	/** Show the current lyric line from Kaiku (large size only). */
+	public boolean showLyrics = true;
+
+	/** Path to the kaiku binary, used for lyrics. */
+	public String kaikuPath = "kaiku";
+
 	/** Path to the playerctl binary. */
 	public String playerctlPath = "playerctl";
 

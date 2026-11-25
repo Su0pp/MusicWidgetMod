@@ -6,18 +6,21 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
+import net.minecraft.ChatFormatting;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.List;
 
 public final class MusicWidgetClient implements ClientModInitializer {
 	public static final String MOD_ID = "musicwidget";
@@ -32,22 +35,73 @@ public final class MusicWidgetClient implements ClientModInitializer {
 			new Layout(290, 64, 8, 4), // large
 	};
 
+	/**
+	 * Where everything sits for the current config and screen size. Shared by the HUD
+	 * drawing and the controls screen so the buttons line up with what is drawn.
+	 */
+	public record Geometry(int x, int y, int width, int height, int artSize, int pad,
+			int textX, int textW, int titleY, int artistY, int lyricY, int timeY, int barY, int barHeight) {}
+
 	private static final int COLOR_PANEL = 0xB0101018;
 	private static final int COLOR_TITLE = 0xFFFFFFFF;
 	private static final int COLOR_ARTIST = 0xFFB0B0C0;
+	private static final int COLOR_LYRIC = 0xFFC0CAF5;
+	private static final int COLOR_LYRIC_UPCOMING = 0xFF6B7089;
 	private static final int COLOR_TIME = 0xFF808090;
 	private static final int COLOR_BAR_BG = 0xFF3A3A4A;
 	private static final int COLOR_BAR_FG = 0xFF7AA2F7;
 	private static final int COLOR_BAR_PAUSED = 0xFF8A8A9A;
 
+	/** Size and spacing of the on-widget control buttons. */
+	public static final int CONTROL_WIDTH = 22;
+	public static final int CONTROL_HEIGHT = 13;
+	public static final int CONTROL_GAP = 2;
+
+	private static final int COLOR_CONTROL_FILL = 0xF0202030;
+	private static final int COLOR_CONTROL_HOVER = 0xF04A5A8A;
+	private static final int COLOR_CONTROL_BORDER = 0xFF7AA2F7;
+
 	private static MusicWidgetClient instance;
+
+	/** Set by the controls screen while it is open; the HUD then draws the buttons. */
+	private static volatile boolean controlsVisible;
+	private static volatile int cursorX = -1;
+	private static volatile int cursorY = -1;
+
+	public static void setControlsVisible(boolean visible) {
+		controlsVisible = visible;
+	}
+
+	public static void setCursor(int x, int y) {
+		cursorX = x;
+		cursorY = y;
+	}
+
+	/** Left edges of the previous, play/pause and next buttons, right-aligned on the time row. */
+	public static int[] controlXs(Geometry g) {
+		int next = g.textX() + g.textW() - CONTROL_WIDTH;
+		int play = next - CONTROL_GAP - CONTROL_WIDTH;
+		int prev = play - CONTROL_GAP - CONTROL_WIDTH;
+		return new int[] {prev, play, next};
+	}
+
+	/** Top edge of the control buttons: on the time row, clear of the progress bar. */
+	public static int controlY(Geometry g) {
+		return g.timeY() - 2;
+	}
 
 	private Config config;
 	private MediaPoller poller;
 	private final ArtTexture art = new ArtTexture();
+	private KaikuPoller kaiku;
 	private long configStamp;
 	private long nextConfigCheck;
-	private KeyMapping openSettingsKey;
+
+	private KeyMapping settingsKey;
+	private KeyMapping controlsKey;
+	private KeyMapping previousKey;
+	private KeyMapping playPauseKey;
+	private KeyMapping nextKey;
 
 	/** Current settings; always fetch fresh because the file can be reloaded. */
 	public static Config config() {
@@ -60,6 +114,29 @@ public final class MusicWidgetClient implements ClientModInitializer {
 		instance.configStamp = configModified();
 	}
 
+	/** Latest track info, or null when nothing is playing. */
+	public static MediaState media() {
+		return instance.poller.state();
+	}
+
+	/** The key that shows/hides the on-widget controls, so the controls screen can close on it. */
+	public static KeyMapping controlsKey() {
+		return instance.controlsKey;
+	}
+
+	public static void previous() {
+		instance.poller.send("previous");
+	}
+
+	public static void next() {
+		instance.poller.send("next");
+	}
+
+	public static void playPause() {
+		instance.poller.toggleLocalPlaying();
+		instance.poller.send("play-pause");
+	}
+
 	@Override
 	public void onInitializeClient() {
 		instance = this;
@@ -70,6 +147,12 @@ public final class MusicWidgetClient implements ClientModInitializer {
 		poller = new MediaPoller(config.playerctlPath, config.player, config.pollMillis, LOGGER::warn);
 		poller.start();
 
+		// Lyrics come from Kaiku and are only shown on the large size, so only ask for them then.
+		// The poll is only a safety net (updates come instantly from `kaiku --ctl watch status`).
+		kaiku = new KaikuPoller(config.kaikuPath, 500,
+				() -> this.config.showLyrics && this.config.sizeIndex() == 2, LOGGER::warn);
+		kaiku.start();
+
 		HudElementRegistry.attachElementBefore(
 				VanillaHudElements.CHAT,
 				Identifier.fromNamespaceAndPath(MOD_ID, "widget"),
@@ -77,17 +160,37 @@ public final class MusicWidgetClient implements ClientModInitializer {
 
 		KeyMapping.Category category = KeyMapping.Category.register(
 				Identifier.fromNamespaceAndPath(MOD_ID, "main"));
-		openSettingsKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
-				"key." + MOD_ID + ".open_settings",
-				InputConstants.Type.KEYBOARD,
-				InputConstants.KEY_K,
-				category));
+		settingsKey = key("open_settings", InputConstants.KEY_K, category);
+		controlsKey = key("open_controls", InputConstants.KEY_J, category);
+		previousKey = key("previous", InputConstants.KEY_F7, category);
+		playPauseKey = key("play_pause", InputConstants.KEY_F8, category);
+		nextKey = key("next", InputConstants.KEY_F9, category);
 
 		ClientTickEvents.END_CLIENT_TICK.register(client -> {
-			while (openSettingsKey.consumeClick()) {
+			while (settingsKey.consumeClick()) {
 				client.gui.setScreen(new SettingsScreen(client.gui.screen()));
 			}
+			while (controlsKey.consumeClick()) {
+				client.gui.setScreen(new ControlsScreen(client.gui.screen()));
+			}
+			while (previousKey.consumeClick()) {
+				previous();
+			}
+			while (playPauseKey.consumeClick()) {
+				playPause();
+			}
+			while (nextKey.consumeClick()) {
+				next();
+			}
 		});
+	}
+
+	private static KeyMapping key(String name, int keyCode, KeyMapping.Category category) {
+		return KeyMappingHelper.registerKeyMapping(new KeyMapping(
+				"key." + MOD_ID + "." + name,
+				InputConstants.Type.KEYBOARD,
+				keyCode,
+				category));
 	}
 
 	private static long configModified() {
@@ -112,6 +215,45 @@ public final class MusicWidgetClient implements ClientModInitializer {
 		}
 	}
 
+	/** Layout for the current config on a screen of the given GUI size. */
+	public static Geometry geometry(int screenW, int screenH) {
+		Config config = instance.config;
+		Layout l = LAYOUTS[config.sizeIndex()];
+
+		int height = l.pad() * 2 + l.art();
+		int x = config.anchorRight() ? screenW - l.width() - config.offsetX : config.offsetX;
+		int y = config.anchorBottom() ? screenH - height - config.offsetY : config.offsetY;
+
+		int top = y + l.pad();
+		int textX = x + l.pad();
+		if (config.showArt) {
+			textX += l.art() + l.pad() + 2;
+		}
+		int textW = x + l.width() - l.pad() - textX;
+
+		// Rows are spread over the height of the art: title at the top, bar at the bottom,
+		// time just above the bar and the artist halfway in between.
+		int barY = top + l.art() - l.barHeight();
+		int timeY = barY - 13;
+		int titleY = top + 2;
+		int artistY;
+		int lyricY = -1;
+		// On the large size, with Kaiku running, the artist moves up under the title and the
+		// current lyric line sits in the gap that frees up above the time.
+		boolean lyrics = config.showLyrics && config.sizeIndex() == 2
+				&& instance.kaiku != null && instance.kaiku.state() != null;
+		if (lyrics) {
+			artistY = titleY + 12;
+			int artistEnd = artistY + 9;
+			lyricY = artistEnd + (timeY - artistEnd - 9) / 2;
+		} else {
+			artistY = (titleY + timeY) / 2;
+		}
+
+		return new Geometry(x, y, l.width(), height, l.art(), l.pad(),
+				textX, textW, titleY, artistY, lyricY, timeY, barY, l.barHeight());
+	}
+
 	private void render(GuiGraphicsExtractor graphics, DeltaTracker delta) {
 		reloadConfigIfChanged();
 		if (!config.enabled) {
@@ -128,59 +270,136 @@ public final class MusicWidgetClient implements ClientModInitializer {
 
 		Font font = mc.font;
 		long now = System.currentTimeMillis();
-		int screenW = graphics.guiWidth();
-		int screenH = graphics.guiHeight();
+		Geometry g = geometry(graphics.guiWidth(), graphics.guiHeight());
 
-		Layout l = LAYOUTS[config.sizeIndex()];
 		boolean showArt = config.showArt;
 		// Ask for the art at its real on-screen pixel size so it is never stretched.
-		int artPixels = (int) Math.round(l.art() * mc.getWindow().getGuiScale());
+		int artPixels = (int) Math.round(g.artSize() * mc.getWindow().getGuiScale());
 		art.update(showArt ? media.artUrl() : "", artPixels);
 		boolean drawArt = showArt && art.isReady();
 
-		int height = l.pad() * 2 + l.art();
-		int x = config.anchorRight() ? screenW - l.width() - config.offsetX : config.offsetX;
-		int y = config.anchorBottom() ? screenH - height - config.offsetY : config.offsetY;
+		graphics.fill(g.x(), g.y(), g.x() + g.width(), g.y() + g.height(), COLOR_PANEL);
 
-		graphics.fill(x, y, x + l.width(), y + height, COLOR_PANEL);
-
-		int top = y + l.pad();
-		int textX = x + l.pad();
 		if (showArt) {
-			int artX = x + l.pad();
+			int artX = g.x() + g.pad();
+			int artY = g.y() + g.pad();
 			if (drawArt) {
-				graphics.blit(RenderPipelines.GUI_TEXTURED, art.id(), artX, top,
-						0f, 0f, l.art(), l.art(), art.size(), art.size(), art.size(), art.size());
+				graphics.blit(RenderPipelines.GUI_TEXTURED, art.id(), artX, artY,
+						0f, 0f, g.artSize(), g.artSize(), art.size(), art.size(), art.size(), art.size());
 			} else {
-				graphics.fill(artX, top, artX + l.art(), top + l.art(), COLOR_BAR_BG);
+				graphics.fill(artX, artY, artX + g.artSize(), artY + g.artSize(), COLOR_BAR_BG);
 			}
-			textX = artX + l.art() + l.pad() + 2;
 		}
-		int textW = x + l.width() - l.pad() - textX;
 
 		String title = media.title().isEmpty() ? "Unknown title" : media.title();
 		String artist = media.artist().isEmpty() ? "Unknown artist" : media.artist();
 
-		// Rows are spread over the height of the art: title at the top, bar at the bottom,
-		// time just above the bar and the artist halfway in between.
-		int barY = top + l.art() - l.barHeight();
-		int timeY = barY - 13;
-		int titleY = top + 2;
-		int artistY = (titleY + timeY) / 2;
+		graphics.text(font, boldTitle(font, title, g.textW()), g.textX(), g.titleY(), COLOR_TITLE, false);
+		graphics.text(font, clip(font, artist, g.textW()), g.textX(), g.artistY(), COLOR_ARTIST, false);
 
-		graphics.text(font, clip(font, title, textW), textX, titleY, COLOR_TITLE, false);
-		graphics.text(font, clip(font, artist, textW), textX, artistY, COLOR_ARTIST, false);
+		if (g.lyricY() >= 0) {
+			KaikuPoller.State k = kaiku.state();
+			// Only show it when Kaiku is on the same track the widget is showing.
+			if (k != null && !k.lyric().isEmpty() && KaikuPoller.sameTrack(k.title(), media.title())) {
+				drawLyric(graphics, font, g, k);
+			}
+		}
 
 		long pos = media.currentPositionMicros(now);
 		String time = format(pos) + (media.lengthMicros() > 0 ? " / " + format(media.lengthMicros()) : "");
-		graphics.text(font, time, textX, timeY, COLOR_TIME, false);
+		graphics.text(font, time, g.textX(), g.timeY(), COLOR_TIME, false);
 
-		graphics.fill(textX, barY, textX + textW, barY + l.barHeight(), COLOR_BAR_BG);
-		int filled = Math.round(textW * media.progress(now));
+		graphics.fill(g.textX(), g.barY(), g.textX() + g.textW(), g.barY() + g.barHeight(), COLOR_BAR_BG);
+		int filled = Math.round(g.textW() * media.progress(now));
 		if (filled > 0) {
-			graphics.fill(textX, barY, textX + filled, barY + l.barHeight(),
+			graphics.fill(g.textX(), g.barY(), g.textX() + filled, g.barY() + g.barHeight(),
 					media.playing() ? COLOR_BAR_FG : COLOR_BAR_PAUSED);
 		}
+
+		if (controlsVisible) {
+			drawControls(graphics, font, g, media);
+		}
+	}
+
+	/**
+	 * The lyric line. With word timings it is karaoke-style: sung words in the accent colour,
+	 * the current word white, upcoming words dimmed. Without them it is one plain colour.
+	 */
+	private void drawLyric(GuiGraphicsExtractor graphics, Font font, Geometry g, KaikuPoller.State k) {
+		List<String> words = null;
+		KaikuPoller.Lyrics lyrics = kaiku.lyrics();
+		// Only trust the words if they were fetched for this very track.
+		if (lyrics != null && lyrics.key().equals(k.key())) {
+			words = lyrics.wordsOf(k.lyricIndex());
+		}
+		List<LyricLine.Segment> segments = LyricLine.segments(k.lyric(), words, k.lyricWord());
+
+		String full = LyricLine.text(segments);
+		String shown = clip(font, full, g.textW());
+		boolean cut = !shown.equals(full);
+		// clip() ends a shortened line with "..."; colour the words only, then add the dots.
+		String body = cut ? shown.substring(0, shown.length() - 3) : shown;
+
+		int x = g.textX();
+		int pos = 0;
+		for (LyricLine.Segment segment : segments) {
+			if (pos >= body.length()) {
+				break;
+			}
+			int end = Math.min(body.length(), pos + segment.text().length());
+			String part = body.substring(pos, end);
+			graphics.text(font, part, x, g.lyricY(), lyricColor(segment.state()), false);
+			x += font.width(part);
+			pos = end;
+		}
+		if (cut) {
+			graphics.text(font, "...", x, g.lyricY(), COLOR_LYRIC_UPCOMING, false);
+		}
+	}
+
+	private static int lyricColor(LyricLine.State state) {
+		return switch (state) {
+			case PLAIN -> COLOR_LYRIC;
+			case SUNG -> COLOR_BAR_FG;
+			case CURRENT -> COLOR_TITLE;
+			case UPCOMING -> COLOR_LYRIC_UPCOMING;
+		};
+	}
+
+	/** Previous / play-pause / next, drawn in the same pass as the widget so they are part of it. */
+	private static void drawControls(GuiGraphicsExtractor graphics, Font font, Geometry g, MediaState media) {
+		int[] xs = controlXs(g);
+		int y = controlY(g);
+		String[] labels = {"|<", media.playing() ? "||" : ">", ">|"};
+		for (int i = 0; i < 3; i++) {
+			int x = xs[i];
+			boolean hover = cursorX >= x && cursorX < x + CONTROL_WIDTH
+					&& cursorY >= y && cursorY < y + CONTROL_HEIGHT;
+			graphics.fill(x, y, x + CONTROL_WIDTH, y + CONTROL_HEIGHT, COLOR_CONTROL_BORDER);
+			graphics.fill(x + 1, y + 1, x + CONTROL_WIDTH - 1, y + CONTROL_HEIGHT - 1,
+					hover ? COLOR_CONTROL_HOVER : COLOR_CONTROL_FILL);
+			int labelX = x + (CONTROL_WIDTH - font.width(labels[i])) / 2;
+			int labelY = y + (CONTROL_HEIGHT - 8) / 2;
+			graphics.text(font, labels[i], labelX, labelY, COLOR_TITLE, false);
+		}
+	}
+
+	/** The title in bold, shortened with "..." if the bold text would not fit. */
+	private static Component boldTitle(Font font, String text, int maxWidth) {
+		Component full = Component.literal(text).withStyle(ChatFormatting.BOLD);
+		if (font.width(full) <= maxWidth) {
+			return full;
+		}
+		int limit = maxWidth - font.width(Component.literal("...").withStyle(ChatFormatting.BOLD));
+		StringBuilder sb = new StringBuilder();
+		for (int i = 0; i < text.length(); i++) {
+			Component next = Component.literal(sb.toString() + text.charAt(i)).withStyle(ChatFormatting.BOLD);
+			if (font.width(next) > limit) {
+				break;
+			}
+			sb.append(text.charAt(i));
+		}
+		return Component.literal(sb + "...").withStyle(ChatFormatting.BOLD);
 	}
 
 	private static String clip(Font font, String text, int maxWidth) {

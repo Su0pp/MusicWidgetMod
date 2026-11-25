@@ -16,6 +16,19 @@ gradle wrapper --gradle-version 9.2   # once, if there is no gradlew yet
 ```
 The jar ends up in `build/libs/music-widget-0.1.0.jar`. Put it in `mods/` with Fabric API.
 
+## Controls
+- **F7 / F8 / F9**: previous / play-pause / next, from anywhere in game (rebindable)
+- **J**: shows clickable |< > >| buttons right on the widget (and frees the mouse cursor);
+  press J again or Escape to hide them
+
+## Lyrics (Kaiku)
+On the **large** size, if Kaiku is running, the current lyric line is shown under the artist.
+Kaiku decides which line and word is being sung: the widget follows `kaiku --ctl watch status`
+(instant updates, with a slow `status` poll as a safety net) and fetches `kaiku --ctl lyrics` once
+per track for the words. With word timings the line is karaoke-style: sung words blue, the current
+word white, upcoming words dim. It is only shown when Kaiku is on the same track the widget shows. Toggle it in the settings screen (`showLyrics`);
+set `kaikuPath` if `kaiku` is not on the PATH Minecraft was launched with.
+
 ## Settings screen
 Press **K** in game (rebindable under Controls > Music Widget) to open the settings screen:
 pick a corner, adjust the gap from the screen edges, choose the size (small/medium/large),

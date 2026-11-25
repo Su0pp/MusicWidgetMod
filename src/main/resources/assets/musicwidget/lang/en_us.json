@@ -1,4 +1,8 @@
 {
 	"key.musicwidget.open_settings": "Open settings",
+	"key.musicwidget.open_controls": "Show widget controls",
+	"key.musicwidget.previous": "Previous track",
+	"key.musicwidget.play_pause": "Play / pause",
+	"key.musicwidget.next": "Next track",
 	"key.category.musicwidget.main": "Music Widget"
 }
