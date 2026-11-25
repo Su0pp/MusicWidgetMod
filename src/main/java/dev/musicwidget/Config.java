@@ -11,15 +11,20 @@ import java.nio.file.Path;
 import java.util.Locale;
 
 /**
- * Settings stored in config/musicwidget.json. Most options apply live: save the
- * file while the game is running and the widget updates within a second.
+ * Settings stored in config/musicwidget.json. The in-game settings screen edits
+ * these; editing the file by hand also works and applies within a second.
  * (player, playerctlPath and pollMillis need a restart.)
  */
 public final class Config {
+	public static final String[] SIZES = {"small", "medium", "large"};
+
 	private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
 	public boolean enabled = true;
 	public boolean showArt = true;
+
+	/** One of: small, medium, large. */
+	public String size = "medium";
 
 	/** One of: top_left, top_right, bottom_left, bottom_right. */
 	public String anchor = "bottom_right";
@@ -44,12 +49,31 @@ public final class Config {
 		return normalizedAnchor().startsWith("bottom");
 	}
 
+	public void setAnchor(boolean bottom, boolean right) {
+		anchor = (bottom ? "bottom" : "top") + "_" + (right ? "right" : "left");
+	}
+
 	private String normalizedAnchor() {
 		String a = anchor == null ? "" : anchor.toLowerCase(Locale.ROOT).replace('-', '_').replace(' ', '_');
 		return switch (a) {
 			case "top_left", "top_right", "bottom_left", "bottom_right" -> a;
 			default -> "bottom_right";
 		};
+	}
+
+	/** Index into {@link #SIZES}; unknown values fall back to medium. */
+	public int sizeIndex() {
+		String s = size == null ? "" : size.toLowerCase(Locale.ROOT);
+		for (int i = 0; i < SIZES.length; i++) {
+			if (SIZES[i].equals(s)) {
+				return i;
+			}
+		}
+		return 1;
+	}
+
+	public void setSizeIndex(int index) {
+		size = SIZES[Math.floorMod(index, SIZES.length)];
 	}
 
 	public static Path path() {

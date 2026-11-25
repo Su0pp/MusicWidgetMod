@@ -1,9 +1,13 @@
 package dev.musicwidget;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
 import net.minecraft.client.DeltaTracker;
+import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -19,10 +23,14 @@ public final class MusicWidgetClient implements ClientModInitializer {
 	public static final String MOD_ID = "musicwidget";
 	public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
 
-	private static final int PANEL_WIDTH = 190;
-	private static final int PAD = 4;
-	private static final int ART = 40;
-	private static final int BAR_HEIGHT = 3;
+	/** Pixel sizes for one widget size. */
+	private record Layout(int width, int art, int pad, int barHeight) {}
+
+	private static final Layout[] LAYOUTS = {
+			new Layout(190, 40, 4, 3), // small
+			new Layout(240, 52, 7, 4), // medium
+			new Layout(290, 64, 8, 4), // large
+	};
 
 	private static final int COLOR_PANEL = 0xB0101018;
 	private static final int COLOR_TITLE = 0xFFFFFFFF;
@@ -32,21 +40,32 @@ public final class MusicWidgetClient implements ClientModInitializer {
 	private static final int COLOR_BAR_FG = 0xFF7AA2F7;
 	private static final int COLOR_BAR_PAUSED = 0xFF8A8A9A;
 
+	private static MusicWidgetClient instance;
+
 	private Config config;
 	private MediaPoller poller;
 	private final ArtTexture art = new ArtTexture();
 	private long configStamp;
 	private long nextConfigCheck;
+	private KeyMapping openSettingsKey;
+
+	/** Current settings; always fetch fresh because the file can be reloaded. */
+	public static Config config() {
+		return instance.config;
+	}
+
+	/** Saves the current settings without triggering a reload of our own write. */
+	public static void saveConfig() {
+		instance.config.save(LOGGER);
+		instance.configStamp = configModified();
+	}
 
 	@Override
 	public void onInitializeClient() {
+		instance = this;
 		config = Config.load(LOGGER);
 		config.save(LOGGER);
 		configStamp = configModified();
-		if (!config.enabled) {
-			// Still register below so setting enabled=true later takes effect live.
-			LOGGER.info("Music widget is disabled in the config");
-		}
 
 		poller = new MediaPoller(config.playerctlPath, config.player, config.pollMillis, LOGGER::warn);
 		poller.start();
@@ -55,6 +74,20 @@ public final class MusicWidgetClient implements ClientModInitializer {
 				VanillaHudElements.CHAT,
 				Identifier.fromNamespaceAndPath(MOD_ID, "widget"),
 				this::render);
+
+		KeyMapping.Category category = KeyMapping.Category.register(
+				Identifier.fromNamespaceAndPath(MOD_ID, "main"));
+		openSettingsKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+				"key." + MOD_ID + ".open_settings",
+				InputConstants.Type.KEYBOARD,
+				InputConstants.KEY_K,
+				category));
+
+		ClientTickEvents.END_CLIENT_TICK.register(client -> {
+			while (openSettingsKey.consumeClick()) {
+				client.gui.setScreen(new SettingsScreen(client.gui.screen()));
+			}
+		});
 	}
 
 	private static long configModified() {
@@ -89,7 +122,7 @@ public final class MusicWidgetClient implements ClientModInitializer {
 
 		MediaState media = poller.state();
 		if (media == null) {
-			art.update("");
+			art.update("", 0);
 			return;
 		}
 
@@ -98,45 +131,54 @@ public final class MusicWidgetClient implements ClientModInitializer {
 		int screenW = graphics.guiWidth();
 		int screenH = graphics.guiHeight();
 
+		Layout l = LAYOUTS[config.sizeIndex()];
 		boolean showArt = config.showArt;
-		art.update(showArt ? media.artUrl() : "");
+		// Ask for the art at its real on-screen pixel size so it is never stretched.
+		int artPixels = (int) Math.round(l.art() * mc.getWindow().getGuiScale());
+		art.update(showArt ? media.artUrl() : "", artPixels);
 		boolean drawArt = showArt && art.isReady();
 
-		int height = PAD * 2 + ART;
-		int x = config.anchorRight() ? screenW - PANEL_WIDTH - config.offsetX : config.offsetX;
+		int height = l.pad() * 2 + l.art();
+		int x = config.anchorRight() ? screenW - l.width() - config.offsetX : config.offsetX;
 		int y = config.anchorBottom() ? screenH - height - config.offsetY : config.offsetY;
 
-		graphics.fill(x, y, x + PANEL_WIDTH, y + height, COLOR_PANEL);
+		graphics.fill(x, y, x + l.width(), y + height, COLOR_PANEL);
 
-		int textX = x + PAD;
+		int top = y + l.pad();
+		int textX = x + l.pad();
 		if (showArt) {
-			int artX = x + PAD;
-			int artY = y + PAD;
+			int artX = x + l.pad();
 			if (drawArt) {
-				graphics.blit(RenderPipelines.GUI_TEXTURED, art.id(), artX, artY,
-						0f, 0f, ART, ART, ArtTexture.SIZE, ArtTexture.SIZE, ArtTexture.SIZE, ArtTexture.SIZE);
+				graphics.blit(RenderPipelines.GUI_TEXTURED, art.id(), artX, top,
+						0f, 0f, l.art(), l.art(), art.size(), art.size(), art.size(), art.size());
 			} else {
-				graphics.fill(artX, artY, artX + ART, artY + ART, COLOR_BAR_BG);
+				graphics.fill(artX, top, artX + l.art(), top + l.art(), COLOR_BAR_BG);
 			}
-			textX = artX + ART + PAD + 2;
+			textX = artX + l.art() + l.pad() + 2;
 		}
-		int textW = x + PANEL_WIDTH - PAD - textX;
+		int textW = x + l.width() - l.pad() - textX;
 
 		String title = media.title().isEmpty() ? "Unknown title" : media.title();
 		String artist = media.artist().isEmpty() ? "Unknown artist" : media.artist();
 
-		graphics.text(font, clip(font, title, textW), textX, y + PAD + 2, COLOR_TITLE, false);
-		graphics.text(font, clip(font, artist, textW), textX, y + PAD + 13, COLOR_ARTIST, false);
+		// Rows are spread over the height of the art: title at the top, bar at the bottom,
+		// time just above the bar and the artist halfway in between.
+		int barY = top + l.art() - l.barHeight();
+		int timeY = barY - 13;
+		int titleY = top + 2;
+		int artistY = (titleY + timeY) / 2;
+
+		graphics.text(font, clip(font, title, textW), textX, titleY, COLOR_TITLE, false);
+		graphics.text(font, clip(font, artist, textW), textX, artistY, COLOR_ARTIST, false);
 
 		long pos = media.currentPositionMicros(now);
 		String time = format(pos) + (media.lengthMicros() > 0 ? " / " + format(media.lengthMicros()) : "");
-		graphics.text(font, time, textX, y + PAD + 24, COLOR_TIME, false);
+		graphics.text(font, time, textX, timeY, COLOR_TIME, false);
 
-		int barY = y + PAD + ART - BAR_HEIGHT - 2;
-		graphics.fill(textX, barY, textX + textW, barY + BAR_HEIGHT, COLOR_BAR_BG);
+		graphics.fill(textX, barY, textX + textW, barY + l.barHeight(), COLOR_BAR_BG);
 		int filled = Math.round(textW * media.progress(now));
 		if (filled > 0) {
-			graphics.fill(textX, barY, textX + filled, barY + BAR_HEIGHT,
+			graphics.fill(textX, barY, textX + filled, barY + l.barHeight(),
 					media.playing() ? COLOR_BAR_FG : COLOR_BAR_PAUSED);
 		}
 	}

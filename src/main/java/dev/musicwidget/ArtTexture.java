@@ -22,11 +22,14 @@ import java.time.Duration;
 
 /**
  * Loads album art from an MPRIS art URL (file:// or http(s)://) and exposes it
- * as a GUI texture. Decoding happens off-thread; the GPU upload happens on the
+ * as a GUI texture. The original image is kept in memory and rescaled to the exact
+ * number of screen pixels it is drawn at, so it stays sharp at any widget size or
+ * GUI scale. Decoding and scaling happen off-thread; the GPU upload happens on the
  * render thread.
  */
 public final class ArtTexture {
-	public static final int SIZE = 64;
+	private static final int MIN_SIZE = 16;
+	private static final int MAX_SIZE = 1024;
 
 	private static final Identifier ID = Identifier.fromNamespaceAndPath("musicwidget", "album_art");
 	private static final HttpClient HTTP = HttpClient.newBuilder()
@@ -35,37 +38,53 @@ public final class ArtTexture {
 			.build();
 
 	private String requestedUrl = "";
+	/** Bumped whenever the URL changes so late background results can be discarded. */
+	private volatile int generation;
+	/** Decoded original image, or null while loading. */
+	private volatile BufferedImage source;
+	/** Scaled image waiting for upload on the render thread. */
 	private volatile BufferedImage pending;
-	private volatile boolean pendingClear;
+
 	private DynamicTexture texture;
 	private boolean ready;
+	private int builtSize = -1;
+	private int buildingSize = -1;
 
-	/** Call every frame from the render thread with the current art URL. */
-	public void update(String url) {
+	/**
+	 * Call every frame from the render thread.
+	 *
+	 * @param url        art URL, or empty for none
+	 * @param targetSize the on-screen size in real pixels (GUI size times GUI scale)
+	 */
+	public void update(String url, int targetSize) {
 		if (url == null) {
 			url = "";
 		}
+		targetSize = Math.max(MIN_SIZE, Math.min(MAX_SIZE, targetSize));
+
 		if (!url.equals(requestedUrl)) {
 			requestedUrl = url;
+			generation++;
+			source = null;
 			pending = null;
-			pendingClear = true;
+			ready = false;
+			builtSize = -1;
+			buildingSize = -1;
 			if (!url.isEmpty()) {
-				final String wanted = url;
-				Thread t = new Thread(() -> load(wanted), "musicwidget-art");
-				t.setDaemon(true);
-				t.start();
+				startLoad(url, generation);
 			}
 		}
 
-		if (pendingClear) {
-			pendingClear = false;
-			ready = false;
+		BufferedImage src = source;
+		if (src != null && targetSize != builtSize && targetSize != buildingSize) {
+			buildingSize = targetSize;
+			startScale(src, targetSize, generation);
 		}
 
-		BufferedImage image = pending;
-		if (image != null) {
+		BufferedImage scaled = pending;
+		if (scaled != null) {
 			pending = null;
-			upload(image);
+			upload(scaled);
 		}
 	}
 
@@ -73,37 +92,77 @@ public final class ArtTexture {
 		return ready;
 	}
 
+	/** Width and height of the uploaded texture in pixels. */
+	public int size() {
+		return builtSize;
+	}
+
 	public Identifier id() {
 		return ID;
 	}
 
-	private void load(String url) {
-		try {
-			byte[] bytes = fetch(url);
-			if (bytes == null) {
-				return;
+	private void startLoad(String url, int gen) {
+		Thread t = new Thread(() -> {
+			try {
+				byte[] bytes = fetch(url);
+				if (bytes == null) {
+					return;
+				}
+				BufferedImage image = ImageIO.read(new ByteArrayInputStream(bytes));
+				if (image != null && gen == generation) {
+					source = image;
+				}
+			} catch (Exception e) {
+				MusicWidgetClient.LOGGER.debug("Could not load album art {}", url, e);
 			}
-			BufferedImage src = ImageIO.read(new ByteArrayInputStream(bytes));
-			if (src == null) {
-				return;
+		}, "musicwidget-art-load");
+		t.setDaemon(true);
+		t.start();
+	}
+
+	private void startScale(BufferedImage src, int size, int gen) {
+		Thread t = new Thread(() -> {
+			try {
+				BufferedImage scaled = scale(src, size);
+				if (gen == generation) {
+					pending = scaled;
+				}
+			} catch (Exception e) {
+				MusicWidgetClient.LOGGER.debug("Could not scale album art", e);
 			}
-			BufferedImage scaled = new BufferedImage(SIZE, SIZE, BufferedImage.TYPE_INT_ARGB);
-			Graphics2D g = scaled.createGraphics();
-			g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
-			g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
-			// Center-crop to a square so non-square art is not stretched.
-			int side = Math.min(src.getWidth(), src.getHeight());
-			int sx = (src.getWidth() - side) / 2;
-			int sy = (src.getHeight() - side) / 2;
-			g.drawImage(src, 0, 0, SIZE, SIZE, sx, sy, sx + side, sy + side, null);
-			g.dispose();
-			// Only publish if this is still the art that was asked for.
-			if (url.equals(requestedUrl)) {
-				pending = scaled;
-			}
-		} catch (Exception e) {
-			MusicWidgetClient.LOGGER.debug("Could not load album art {}", url, e);
+		}, "musicwidget-art-scale");
+		t.setDaemon(true);
+		t.start();
+	}
+
+	/** Center-crops to a square, then halves repeatedly before the last step so big covers do not alias. */
+	static BufferedImage scale(BufferedImage src, int size) {
+		int side = Math.min(src.getWidth(), src.getHeight());
+		int sx = (src.getWidth() - side) / 2;
+		int sy = (src.getHeight() - side) / 2;
+
+		BufferedImage current = new BufferedImage(side, side, BufferedImage.TYPE_INT_ARGB);
+		Graphics2D g = current.createGraphics();
+		g.drawImage(src, 0, 0, side, side, sx, sy, sx + side, sy + side, null);
+		g.dispose();
+
+		while (current.getWidth() >= size * 2) {
+			current = resize(current, current.getWidth() / 2);
 		}
+		if (current.getWidth() != size) {
+			current = resize(current, size);
+		}
+		return current;
+	}
+
+	private static BufferedImage resize(BufferedImage in, int size) {
+		BufferedImage out = new BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB);
+		Graphics2D g = out.createGraphics();
+		g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+		g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
+		g.drawImage(in, 0, 0, size, size, null);
+		g.dispose();
+		return out;
 	}
 
 	private static byte[] fetch(String url) throws Exception {
@@ -120,8 +179,8 @@ public final class ArtTexture {
 				return null;
 			}
 			try (InputStream in = res.body()) {
-				// Cap at 8 MiB so a bad URL cannot eat memory.
-				return in.readNBytes(8 * 1024 * 1024);
+				// Cap at 16 MiB so a bad URL cannot eat memory.
+				return in.readNBytes(16 * 1024 * 1024);
 			}
 		}
 		return null;
@@ -140,6 +199,7 @@ public final class ArtTexture {
 			}
 			texture = new DynamicTexture(() -> "musicwidget album art", native_);
 			mc.getTextureManager().register(ID, texture);
+			builtSize = image.getWidth();
 			ready = true;
 		} catch (Exception e) {
 			MusicWidgetClient.LOGGER.warn("Could not upload album art", e);

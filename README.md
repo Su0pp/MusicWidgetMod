@@ -16,6 +16,11 @@ gradle wrapper --gradle-version 9.2   # once, if there is no gradlew yet
 ```
 The jar ends up in `build/libs/music-widget-0.1.0.jar`. Put it in `mods/` with Fabric API.
 
+## Settings screen
+Press **K** in game (rebindable under Controls > Music Widget) to open the settings screen:
+pick a corner, adjust the gap from the screen edges, choose the size (small/medium/large),
+and toggle album art or the whole widget. Changes apply and save immediately.
+
 ## Config
 `config/musicwidget.json` is created on first launch. Position, art and enabled apply live when you
 save the file; `player`, `playerctlPath` and `pollMillis` need a restart:
@@ -24,6 +29,7 @@ save the file; `player`, `playerctlPath` and `pollMillis` need a restart:
 |---|---|
 | `enabled` | turn the widget off entirely |
 | `showArt` | show album art |
+| `size` | `small`, `medium` (default) or `large` |
 | `anchor` | `top_left`, `top_right`, `bottom_left` or `bottom_right` (default) |
 | `offsetX`, `offsetY` | gap in GUI pixels between the widget and the edges named by the anchor |
 | `player` | restrict to one player, e.g. `"spotify"`; empty = playerctl's default |
