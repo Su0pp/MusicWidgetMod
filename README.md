@@ -1,0 +1,40 @@
+# Music Widget (Fabric, Minecraft 26.3, Linux)
+
+Client-side HUD widget: track title, artist, album art and a progress bar, always on screen.
+Works with any MPRIS player (Spotify, mpv, Firefox, SPlayer, ...) through `playerctl`.
+
+## Requirements
+- Java 25, Fabric Loader 0.20.1+, Fabric API for 26.3
+- `playerctl` installed (`sudo pacman -S playerctl` / `apt install playerctl`)
+- Minecraft must be launched from an environment where `playerctl` is on the PATH
+  (or set `playerctlPath` in the config to the full path)
+
+## Build
+```
+gradle wrapper --gradle-version 9.2   # once, if there is no gradlew yet
+./gradlew build
+```
+The jar ends up in `build/libs/music-widget-0.1.0.jar`. Put it in `mods/` with Fabric API.
+
+## Config
+`config/musicwidget.json` is created on first launch. Position, art and enabled apply live when you
+save the file; `player`, `playerctlPath` and `pollMillis` need a restart:
+
+| key | meaning |
+|---|---|
+| `enabled` | turn the widget off entirely |
+| `showArt` | show album art |
+| `anchor` | `top_left`, `top_right`, `bottom_left` or `bottom_right` (default) |
+| `offsetX`, `offsetY` | gap in GUI pixels between the widget and the edges named by the anchor |
+| `player` | restrict to one player, e.g. `"spotify"`; empty = playerctl's default |
+| `playerctlPath` | path to the binary |
+| `pollMillis` | how often to poll (minimum 250) |
+
+## Status
+The metadata parsing and progress maths (`MediaPoller.parse`, `MediaState`) are tested.
+The Minecraft-facing code (`MusicWidgetClient`, `ArtTexture`, build files) was written against
+the Fabric 26.2 docs and has not been compiled against the real 26.3 jars. Likely spots to
+adjust if the compiler complains:
+- `GuiGraphicsExtractor.text(...)` / `.blit(...)` / `.fill(...)` / `.guiWidth()` signatures
+- `DynamicTexture` constructor and `TextureManager.register/release`
+- Loom plugin id and version in `build.gradle` / `gradle.properties` (see fabricmc.net/develop)
