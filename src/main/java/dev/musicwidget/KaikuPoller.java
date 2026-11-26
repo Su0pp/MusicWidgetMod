@@ -42,7 +42,7 @@ public final class KaikuPoller {
 	}
 
 	/** The word texts and start times (ms) of every line of one track's lyrics. */
-	public record Lyrics(String key, List<List<String>> words, List<Long> times) {
+	public record Lyrics(String key, List<List<String>> words, List<Long> times, List<List<Long>> wordTimes) {
 		/** Words of the given line, or null when unknown or empty. */
 		public List<String> wordsOf(int line) {
 			if (line < 0 || line >= words.size()) {
@@ -60,6 +60,36 @@ public final class KaikuPoller {
 		/** Start time of the line after the given one in ms, or -1 when there is none. */
 		public long endOf(int line) {
 			return startOf(line + 1);
+		}
+
+		/** Start time of a word in ms, or -1 when unknown. */
+		public long wordStart(int line, int word) {
+			if (line < 0 || line >= wordTimes.size()) {
+				return -1;
+			}
+			List<Long> t = wordTimes.get(line);
+			return word < 0 || word >= t.size() ? -1 : t.get(word);
+		}
+
+		/**
+		 * When a word ends, in ms: where the next word starts. For the last word of a line that is
+		 * the next line's start, but never more than 1.5 s after the word began, so a long gap
+		 * (an instrumental break) does not stretch it out. -1 when the word's start is unknown.
+		 */
+		public long wordEnd(int line, int word) {
+			long start = wordStart(line, word);
+			if (start < 0) {
+				return -1;
+			}
+			long next = wordStart(line, word + 1);
+			if (next > start) {
+				return next;
+			}
+			long nextLine = endOf(line);
+			if (nextLine > start) {
+				return Math.min(nextLine, start + 1500);
+			}
+			return start + 600;
 		}
 	}
 
@@ -288,8 +318,10 @@ public final class KaikuPoller {
 			}
 			List<List<String>> all = new ArrayList<>();
 			List<Long> times = new ArrayList<>();
+			List<List<Long>> wordTimes = new ArrayList<>();
 			for (JsonElement lineElement : linesElement.getAsJsonArray()) {
 				List<String> words = new ArrayList<>();
+				List<Long> starts = new ArrayList<>();
 				times.add(lineElement.isJsonObject() ? longValue(lineElement.getAsJsonObject(), "t") : -1L);
 				if (lineElement.isJsonObject()) {
 					JsonElement wordsElement = lineElement.getAsJsonObject().get("words");
@@ -298,13 +330,15 @@ public final class KaikuPoller {
 						for (JsonElement w : array) {
 							if (w.isJsonObject()) {
 								words.add(string(w.getAsJsonObject(), "text", false));
+								starts.add(longValue(w.getAsJsonObject(), "t"));
 							}
 						}
 					}
 				}
 				all.add(words);
+				wordTimes.add(starts);
 			}
-			return new Lyrics(key, all, times);
+			return new Lyrics(key, all, times, wordTimes);
 		} catch (RuntimeException e) {
 			return null;
 		}

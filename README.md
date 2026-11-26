@@ -28,6 +28,10 @@ Kaiku decides which line and word is being sung: the widget follows `kaiku --ctl
 per track for the words. With word timings the line is karaoke-style: sung words blue, the current
 word white, upcoming words dim. It is only shown when Kaiku is on the same track the widget shows.
 
+The current word fills from white to blue as it is sung (using the word start times from
+`kaiku --ctl lyrics`), and the progress bar grows in fractions of a pixel from a smoothed clock, so
+both move evenly rather than in steps.
+
 Lines wider than the widget scroll instead of being cut off: word-synced lines follow the word being
 sung (easing between words), and lines that only have a start time sweep across over their own time
 slot (or scroll at a steady pace if the timing is unknown). Toggle it in the settings screen (`showLyrics`);

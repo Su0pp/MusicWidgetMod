@@ -95,6 +95,10 @@ public final class MusicWidgetClient implements ClientModInitializer {
 	private final ArtTexture art = new ArtTexture();
 	private KaikuPoller kaiku;
 
+	// Evenly running clocks for the progress bar and the lyric highlight.
+	private final Smoothing.PositionClock barClock = new Smoothing.PositionClock();
+	private final Smoothing.PositionClock lyricClock = new Smoothing.PositionClock();
+
 	// Scroll state of the lyric line currently shown.
 	private String lyricId = "";
 	private float lyricOffset;
@@ -312,15 +316,28 @@ public final class MusicWidgetClient implements ClientModInitializer {
 			}
 		}
 
-		long pos = media.currentPositionMicros(now);
+		// A clock that follows the (once-a-second) readings gently, so the bar moves evenly.
+		double smoothMs = barClock.update(media.currentPositionMicros(now) / 1000.0, media.playing(), now);
+		long pos = Math.round(smoothMs * 1000.0);
 		String time = format(pos) + (media.lengthMicros() > 0 ? " / " + format(media.lengthMicros()) : "");
 		graphics.text(font, time, g.textX(), g.timeY(), COLOR_TIME, false);
 
 		graphics.fill(g.textX(), g.barY(), g.textX() + g.textW(), g.barY() + g.barHeight(), COLOR_BAR_BG);
-		int filled = Math.round(g.textW() * media.progress(now));
-		if (filled > 0) {
-			graphics.fill(g.textX(), g.barY(), g.textX() + filled, g.barY() + g.barHeight(),
-					media.playing() ? COLOR_BAR_FG : COLOR_BAR_PAUSED);
+		float progress = media.lengthMicros() > 0
+				? (float) Math.max(0.0, Math.min(1.0, (double) pos / (double) media.lengthMicros()))
+				: 0f;
+		// Fractions of a pixel: whole columns in full colour plus one column blended with the
+		// track colour, so the bar grows smoothly instead of jumping a pixel at a time.
+		float exact = g.textW() * progress;
+		int whole = (int) exact;
+		float fraction = exact - whole;
+		int barColor = media.playing() ? COLOR_BAR_FG : COLOR_BAR_PAUSED;
+		if (whole > 0) {
+			graphics.fill(g.textX(), g.barY(), g.textX() + whole, g.barY() + g.barHeight(), barColor);
+		}
+		if (fraction > 0.02f && whole < g.textW()) {
+			graphics.fill(g.textX() + whole, g.barY(), g.textX() + whole + 1, g.barY() + g.barHeight(),
+					Smoothing.blend(COLOR_BAR_BG, barColor, fraction));
 		}
 
 		if (controlsVisible) {
@@ -330,7 +347,8 @@ public final class MusicWidgetClient implements ClientModInitializer {
 
 	/**
 	 * The lyric line. With word timings it is karaoke-style: sung words in the accent colour,
-	 * the current word white, upcoming words dimmed. Without them it is one plain colour.
+	 * upcoming words dimmed, and the current word filling from white to the accent colour as it
+	 * is sung. Without them it is one plain colour.
 	 */
 	private void drawLyric(GuiGraphicsExtractor graphics, Font font, Geometry g, KaikuPoller.State k, long now) {
 		List<String> words = null;
@@ -366,6 +384,43 @@ public final class MusicWidgetClient implements ClientModInitializer {
 			i += len;
 		}
 
+		// The word being sung fills left to right, letter by letter, from white to the accent
+		// colour. `swept` is how many pixels of it are done (-1 when there are no word times).
+		int currentStart = -1;
+		int currentEnd = -1;
+		int charPos = 0;
+		for (LyricLine.Segment segment : segments) {
+			if (segment.state() == LyricLine.State.CURRENT) {
+				currentStart = charPos;
+				currentEnd = charPos + segment.text().length();
+				break;
+			}
+			charPos += segment.text().length();
+		}
+		float swept = -1f;
+		double lyricMs = k.positionNow(now);
+		if (k.positionMs() >= 0) {
+			// Keep the clock running every frame, even when this word has no timing.
+			lyricMs = lyricClock.update(lyricMs, k.playing(), now);
+			if (currentStart >= 0 && lyrics != null) {
+				long wordStart = lyrics.wordStart(k.lyricIndex(), k.lyricWord());
+				long wordEnd = lyrics.wordEnd(k.lyricIndex(), k.lyricWord());
+				if (LyricScroll.hasTiming(wordStart, wordEnd)) {
+					int trimmed = currentEnd;
+					while (trimmed > currentStart && full.charAt(trimmed - 1) == ' ') {
+						trimmed--; // the space after a word is not part of the sweep
+					}
+					int wordWidth = cum[trimmed] - cum[currentStart];
+					swept = Smoothing.progress(lyricMs, wordStart, wordEnd) * wordWidth;
+					for (int i = currentStart; i < currentEnd; i++) {
+						float covered = Smoothing.coverage(
+								cum[i] - cum[currentStart], cum[i + 1] - cum[currentStart], swept);
+						color[i] = Smoothing.blend(COLOR_TITLE, COLOR_BAR_FG, covered);
+					}
+				}
+			}
+		}
+
 		int textW = g.textW();
 		int maxOffset = Math.max(0, cum[n] - textW);
 
@@ -381,19 +436,12 @@ public final class MusicWidgetClient implements ClientModInitializer {
 		if (maxOffset == 0) {
 			lyricOffset = 0f;
 		} else if (segments.get(0).state() != LyricLine.State.PLAIN) {
-			// Word-synced: follow the word being sung, easing between words.
-			int currentEnd = -1;
-			int pos = 0;
-			for (LyricLine.Segment segment : segments) {
-				pos += segment.text().length();
-				if (segment.state() == LyricLine.State.CURRENT) {
-					currentEnd = cum[pos];
-					break;
-				}
-			}
+			// Word-synced: follow the singing. With word times the target is the leading edge of
+			// the highlight, so the line glides; without them it is the end of the current word.
 			float target;
-			if (currentEnd >= 0) {
-				target = LyricScroll.followOffset(currentEnd, textW, maxOffset);
+			if (currentStart >= 0) {
+				float edge = swept >= 0 ? cum[currentStart] + swept : cum[currentEnd];
+				target = LyricScroll.followOffset(Math.round(edge), textW, maxOffset);
 			} else if (segments.get(segments.size() - 1).state() == LyricLine.State.SUNG) {
 				target = maxOffset; // the line is finished: show its end
 			} else {
@@ -406,7 +454,7 @@ public final class MusicWidgetClient implements ClientModInitializer {
 			long next = lyrics == null ? -1 : lyrics.endOf(k.lyricIndex());
 			long end = next >= 0 ? next : start + 4000; // last line: assume a few seconds
 			if (LyricScroll.hasTiming(start, end)) {
-				lyricOffset = LyricScroll.timedOffset(k.positionNow(now), start, end, maxOffset);
+				lyricOffset = LyricScroll.timedOffset(Math.round(lyricMs), start, end, maxOffset);
 			} else {
 				lyricOffset = LyricScroll.marqueeOffset(now - lyricShownAt, maxOffset);
 			}
