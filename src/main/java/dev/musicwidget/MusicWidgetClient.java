@@ -94,6 +94,13 @@ public final class MusicWidgetClient implements ClientModInitializer {
 	private MediaPoller poller;
 	private final ArtTexture art = new ArtTexture();
 	private KaikuPoller kaiku;
+
+	// Scroll state of the lyric line currently shown.
+	private String lyricId = "";
+	private float lyricOffset;
+	private long lyricShownAt;
+	private long lyricFrameAt;
+
 	private long configStamp;
 	private long nextConfigCheck;
 
@@ -301,7 +308,7 @@ public final class MusicWidgetClient implements ClientModInitializer {
 			KaikuPoller.State k = kaiku.state();
 			// Only show it when Kaiku is on the same track the widget is showing.
 			if (k != null && !k.lyric().isEmpty() && KaikuPoller.sameTrack(k.title(), media.title())) {
-				drawLyric(graphics, font, g, k);
+				drawLyric(graphics, font, g, k, now);
 			}
 		}
 
@@ -325,35 +332,99 @@ public final class MusicWidgetClient implements ClientModInitializer {
 	 * The lyric line. With word timings it is karaoke-style: sung words in the accent colour,
 	 * the current word white, upcoming words dimmed. Without them it is one plain colour.
 	 */
-	private void drawLyric(GuiGraphicsExtractor graphics, Font font, Geometry g, KaikuPoller.State k) {
+	private void drawLyric(GuiGraphicsExtractor graphics, Font font, Geometry g, KaikuPoller.State k, long now) {
 		List<String> words = null;
 		KaikuPoller.Lyrics lyrics = kaiku.lyrics();
-		// Only trust the words if they were fetched for this very track.
-		if (lyrics != null && lyrics.key().equals(k.key())) {
+		// Only trust the words and times if they were fetched for this very track.
+		if (lyrics != null && !lyrics.key().equals(k.key())) {
+			lyrics = null;
+		}
+		if (lyrics != null) {
 			words = lyrics.wordsOf(k.lyricIndex());
 		}
 		List<LyricLine.Segment> segments = LyricLine.segments(k.lyric(), words, k.lyricWord());
-
 		String full = LyricLine.text(segments);
-		String shown = clip(font, full, g.textW());
-		boolean cut = !shown.equals(full);
-		// clip() ends a shortened line with "..."; colour the words only, then add the dots.
-		String body = cut ? shown.substring(0, shown.length() - 3) : shown;
 
-		int x = g.textX();
-		int pos = 0;
+		// Width of every character and which colour it gets. Surrogate pairs count once.
+		int n = full.length();
+		int[] cum = new int[n + 1];
+		int[] color = new int[n];
+		int at = 0;
 		for (LyricLine.Segment segment : segments) {
-			if (pos >= body.length()) {
-				break;
+			int c = lyricColor(segment.state());
+			for (int j = 0; j < segment.text().length(); j++) {
+				color[at++] = c;
 			}
-			int end = Math.min(body.length(), pos + segment.text().length());
-			String part = body.substring(pos, end);
-			graphics.text(font, part, x, g.lyricY(), lyricColor(segment.state()), false);
-			x += font.width(part);
-			pos = end;
 		}
-		if (cut) {
-			graphics.text(font, "...", x, g.lyricY(), COLOR_LYRIC_UPCOMING, false);
+		for (int i = 0; i < n; ) {
+			int codePoint = full.codePointAt(i);
+			int len = Character.charCount(codePoint);
+			int w = font.width(new String(Character.toChars(codePoint)));
+			for (int j = 0; j < len; j++) {
+				cum[i + j + 1] = cum[i + j] + (j == 0 ? w : 0);
+			}
+			i += len;
+		}
+
+		int textW = g.textW();
+		int maxOffset = Math.max(0, cum[n] - textW);
+
+		// A new line (or new track) starts from the left again.
+		String id = k.key() + "#" + k.lyricIndex() + "#" + k.lyric();
+		if (!id.equals(lyricId)) {
+			lyricId = id;
+			lyricOffset = 0f;
+			lyricShownAt = now;
+			lyricFrameAt = now;
+		}
+
+		if (maxOffset == 0) {
+			lyricOffset = 0f;
+		} else if (segments.get(0).state() != LyricLine.State.PLAIN) {
+			// Word-synced: follow the word being sung, easing between words.
+			int currentEnd = -1;
+			int pos = 0;
+			for (LyricLine.Segment segment : segments) {
+				pos += segment.text().length();
+				if (segment.state() == LyricLine.State.CURRENT) {
+					currentEnd = cum[pos];
+					break;
+				}
+			}
+			float target;
+			if (currentEnd >= 0) {
+				target = LyricScroll.followOffset(currentEnd, textW, maxOffset);
+			} else if (segments.get(segments.size() - 1).state() == LyricLine.State.SUNG) {
+				target = maxOffset; // the line is finished: show its end
+			} else {
+				target = 0f; // not started: show its beginning
+			}
+			lyricOffset = LyricScroll.smooth(lyricOffset, target, now - lyricFrameAt, 140f);
+		} else {
+			// Line-timed only: sweep across the line over its own time slot.
+			long start = lyrics == null ? -1 : lyrics.startOf(k.lyricIndex());
+			long next = lyrics == null ? -1 : lyrics.endOf(k.lyricIndex());
+			long end = next >= 0 ? next : start + 4000; // last line: assume a few seconds
+			if (LyricScroll.hasTiming(start, end)) {
+				lyricOffset = LyricScroll.timedOffset(k.positionNow(now), start, end, maxOffset);
+			} else {
+				lyricOffset = LyricScroll.marqueeOffset(now - lyricShownAt, maxOffset);
+			}
+		}
+		lyricFrameAt = now;
+
+		// Draw only the characters that fully fit inside the widget at this offset.
+		int offset = Math.round(lyricOffset);
+		int[] range = LyricScroll.visibleRange(full, cum, offset, textW);
+		int first = range[0];
+		int last = range[1];
+		int runStart = first;
+		for (int i = first + 1; i <= last; i++) {
+			if (i == last || color[i] != color[runStart]) {
+				graphics.text(font, full.substring(runStart, i), g.textX() + cum[runStart] - offset,
+						g.lyricY(), color[runStart], false);
+				runStart = i;
+			}
 		}
 	}
 

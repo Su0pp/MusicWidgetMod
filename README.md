@@ -26,7 +26,11 @@ On the **large** size, if Kaiku is running, the current lyric line is shown unde
 Kaiku decides which line and word is being sung: the widget follows `kaiku --ctl watch status`
 (instant updates, with a slow `status` poll as a safety net) and fetches `kaiku --ctl lyrics` once
 per track for the words. With word timings the line is karaoke-style: sung words blue, the current
-word white, upcoming words dim. It is only shown when Kaiku is on the same track the widget shows. Toggle it in the settings screen (`showLyrics`);
+word white, upcoming words dim. It is only shown when Kaiku is on the same track the widget shows.
+
+Lines wider than the widget scroll instead of being cut off: word-synced lines follow the word being
+sung (easing between words), and lines that only have a start time sweep across over their own time
+slot (or scroll at a steady pace if the timing is unknown). Toggle it in the settings screen (`showLyrics`);
 set `kaikuPath` if `kaiku` is not on the PATH Minecraft was launched with.
 
 ## Settings screen

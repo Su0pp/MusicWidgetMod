@@ -29,15 +29,20 @@ import java.util.function.Consumer;
 public final class KaikuPoller {
 	/** What Kaiku reported: the track, the lyric line being sung ("" when none) and the word in it. */
 	public record State(String id, String title, String lyric, int lyricIndex, int lyricWord,
-			boolean wordSynced, String source) {
+			boolean wordSynced, String source, long positionMs, boolean playing, long sampledAt) {
 		/** Changes whenever different lyrics could have been loaded. */
 		public String key() {
 			return id + "|" + title + "|" + source + "|" + wordSynced;
 		}
+
+		/** Playback position now, in ms, extrapolated from when this status was read. */
+		public long positionNow(long nowMillis) {
+			return positionMs + (playing ? Math.max(0, nowMillis - sampledAt) : 0);
+		}
 	}
 
-	/** The word texts of every line of one track's lyrics. */
-	public record Lyrics(String key, List<List<String>> words) {
+	/** The word texts and start times (ms) of every line of one track's lyrics. */
+	public record Lyrics(String key, List<List<String>> words, List<Long> times) {
 		/** Words of the given line, or null when unknown or empty. */
 		public List<String> wordsOf(int line) {
 			if (line < 0 || line >= words.size()) {
@@ -45,6 +50,16 @@ public final class KaikuPoller {
 			}
 			List<String> w = words.get(line);
 			return w.isEmpty() ? null : w;
+		}
+
+		/** Start time of the given line in ms, or -1 when unknown. */
+		public long startOf(int line) {
+			return line < 0 || line >= times.size() ? -1 : times.get(line);
+		}
+
+		/** Start time of the line after the given one in ms, or -1 when there is none. */
+		public long endOf(int line) {
+			return startOf(line + 1);
 		}
 	}
 
@@ -252,7 +267,10 @@ public final class KaikuPoller {
 						integer(o, "lyricIndex"),
 						integer(o, "lyricWord"),
 						bool(o, "wordSynced"),
-						string(o, "lyricsSource"));
+						string(o, "lyricsSource"),
+						longValue(o, "position"),
+						bool(o, "playing"),
+						System.currentTimeMillis());
 			} catch (RuntimeException e) {
 				return null;
 			}
@@ -269,8 +287,10 @@ public final class KaikuPoller {
 				return null;
 			}
 			List<List<String>> all = new ArrayList<>();
+			List<Long> times = new ArrayList<>();
 			for (JsonElement lineElement : linesElement.getAsJsonArray()) {
 				List<String> words = new ArrayList<>();
+				times.add(lineElement.isJsonObject() ? longValue(lineElement.getAsJsonObject(), "t") : -1L);
 				if (lineElement.isJsonObject()) {
 					JsonElement wordsElement = lineElement.getAsJsonObject().get("words");
 					if (wordsElement != null && wordsElement.isJsonArray()) {
@@ -284,7 +304,7 @@ public final class KaikuPoller {
 				}
 				all.add(words);
 			}
-			return new Lyrics(key, all);
+			return new Lyrics(key, all, times);
 		} catch (RuntimeException e) {
 			return null;
 		}
@@ -313,6 +333,18 @@ public final class KaikuPoller {
 			return e.getAsInt();
 		} catch (RuntimeException ex) {
 			return -1;
+		}
+	}
+
+	private static long longValue(JsonObject o, String key) {
+		JsonElement e = o.get(key);
+		if (e == null || e.isJsonNull() || !e.isJsonPrimitive()) {
+			return -1L;
+		}
+		try {
+			return e.getAsLong();
+		} catch (RuntimeException ex) {
+			return -1L;
 		}
 	}
 
