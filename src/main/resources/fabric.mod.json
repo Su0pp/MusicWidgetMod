@@ -10,6 +10,9 @@
 	"entrypoints": {
 		"client": [
 			"dev.musicwidget.MusicWidgetClient"
+		],
+		"modmenu": [
+			"dev.musicwidget.ModMenuIntegration"
 		]
 	},
 	"depends": {
@@ -17,5 +20,8 @@
 		"minecraft": "~26.3",
 		"java": ">=25",
 		"fabric-api": "*"
+	},
+	"suggests": {
+		"modmenu": "*"
 	}
 }

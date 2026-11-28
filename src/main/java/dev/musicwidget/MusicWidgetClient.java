@@ -159,8 +159,10 @@ public final class MusicWidgetClient implements ClientModInitializer {
 		poller.start();
 
 		// Lyrics come from Kaiku and are only shown on the large size, so only ask for them then.
-		// The poll is only a safety net (updates come instantly from `kaiku --ctl watch status`).
-		kaiku = new KaikuPoller(config.kaikuPath, 500,
+		// `watch status` pushes a status on every line change. The poll catches what it does not
+		// (pause, seek, drift), so about once a second is plenty now that lines and words are
+		// worked out locally from the lyrics.
+		kaiku = new KaikuPoller(config.kaikuPath, 1000,
 				() -> this.config.showLyrics && this.config.sizeIndex() == 2, LOGGER::warn);
 		kaiku.start();
 
@@ -311,7 +313,7 @@ public final class MusicWidgetClient implements ClientModInitializer {
 		if (g.lyricY() >= 0) {
 			KaikuPoller.State k = kaiku.state();
 			// Only show it when Kaiku is on the same track the widget is showing.
-			if (k != null && !k.lyric().isEmpty() && KaikuPoller.sameTrack(k.title(), media.title())) {
+			if (k != null && KaikuPoller.sameTrack(k.title(), media.title())) {
 				drawLyric(graphics, font, g, k, now);
 			}
 		}
@@ -351,16 +353,55 @@ public final class MusicWidgetClient implements ClientModInitializer {
 	 * is sung. Without them it is one plain colour.
 	 */
 	private void drawLyric(GuiGraphicsExtractor graphics, Font font, Geometry g, KaikuPoller.State k, long now) {
-		List<String> words = null;
 		KaikuPoller.Lyrics lyrics = kaiku.lyrics();
-		// Only trust the words and times if they were fetched for this very track.
+		// Only trust the lyrics (text, line and word times) if they were fetched for this very track.
 		if (lyrics != null && !lyrics.key().equals(k.key())) {
 			lyrics = null;
 		}
-		if (lyrics != null) {
-			words = lyrics.wordsOf(k.lyricIndex());
+		// The song position, advanced evenly every frame.
+		double lyricMs = k.positionNow(now);
+		if (k.positionMs() >= 0) {
+			lyricMs = lyricClock.update(lyricMs, k.playing(), now);
 		}
-		List<LyricLine.Segment> segments = LyricLine.segments(k.lyric(), words, k.lyricWord());
+
+		// Which line is being sung. `kaiku --ctl watch status` only prints when the line changes and
+		// the poll only reads about once a second, so a quick line (or word) can go by unreported and
+		// would be skipped. So work it out from the line start times and the clock above -- but only
+		// while that agrees with the line Kaiku itself reported (if it does not, say because of a
+		// lyrics offset, trust Kaiku).
+		int lineIndex = k.lyricIndex();
+		String lineText = k.lyric();
+		if (lyrics != null && k.positionMs() >= 0 && lyrics.lineAgrees(k.lyricIndex(), k.positionMs(), 500)) {
+			int fromTimes = lyrics.lineAt(lyricMs);
+			if (fromTimes >= 0) {
+				lineIndex = fromTimes;
+				// Kaiku's own text for the line it reported, the lyrics' text for any other.
+				if (fromTimes != k.lyricIndex() || lineText.isEmpty()) {
+					lineText = lyrics.textOf(fromTimes);
+				}
+			}
+		}
+		if (lineText.isEmpty()) {
+			return; // an instrumental gap
+		}
+		List<String> words = lyrics == null ? null : lyrics.wordsOf(lineIndex);
+
+		// Same for the word: from the word start times and the clock.
+		int wordIndex = lineIndex == k.lyricIndex() ? k.lyricWord() : -1;
+		if (lyrics != null && words != null && k.positionMs() >= 0) {
+			// A line taken from the times was already checked against Kaiku above; Kaiku's own line
+			// needs its reported word to agree with the word times.
+			boolean trusted = lineIndex != k.lyricIndex()
+					|| (wordIndex >= 0 && wordIndex < words.size()
+							&& lyrics.agrees(lineIndex, wordIndex, k.positionMs(), 400));
+			if (trusted) {
+				int fromTimes = lyrics.wordAt(lineIndex, lyricMs);
+				if (fromTimes != -2) {
+					wordIndex = fromTimes;
+				}
+			}
+		}
+		List<LyricLine.Segment> segments = LyricLine.segments(lineText, words, wordIndex);
 		String full = LyricLine.text(segments);
 
 		// Width of every character and which colour it gets. Surrogate pairs count once.
@@ -398,13 +439,10 @@ public final class MusicWidgetClient implements ClientModInitializer {
 			charPos += segment.text().length();
 		}
 		float swept = -1f;
-		double lyricMs = k.positionNow(now);
 		if (k.positionMs() >= 0) {
-			// Keep the clock running every frame, even when this word has no timing.
-			lyricMs = lyricClock.update(lyricMs, k.playing(), now);
 			if (currentStart >= 0 && lyrics != null) {
-				long wordStart = lyrics.wordStart(k.lyricIndex(), k.lyricWord());
-				long wordEnd = lyrics.wordEnd(k.lyricIndex(), k.lyricWord());
+				long wordStart = lyrics.wordStart(lineIndex, wordIndex);
+				long wordEnd = lyrics.wordEnd(lineIndex, wordIndex);
 				if (LyricScroll.hasTiming(wordStart, wordEnd)) {
 					int trimmed = currentEnd;
 					while (trimmed > currentStart && full.charAt(trimmed - 1) == ' ') {
@@ -425,7 +463,7 @@ public final class MusicWidgetClient implements ClientModInitializer {
 		int maxOffset = Math.max(0, cum[n] - textW);
 
 		// A new line (or new track) starts from the left again.
-		String id = k.key() + "#" + k.lyricIndex() + "#" + k.lyric();
+		String id = k.key() + "#" + lineIndex + "#" + lineText;
 		if (!id.equals(lyricId)) {
 			lyricId = id;
 			lyricOffset = 0f;
@@ -450,8 +488,8 @@ public final class MusicWidgetClient implements ClientModInitializer {
 			lyricOffset = LyricScroll.smooth(lyricOffset, target, now - lyricFrameAt, 140f);
 		} else {
 			// Line-timed only: sweep across the line over its own time slot.
-			long start = lyrics == null ? -1 : lyrics.startOf(k.lyricIndex());
-			long next = lyrics == null ? -1 : lyrics.endOf(k.lyricIndex());
+			long start = lyrics == null ? -1 : lyrics.startOf(lineIndex);
+			long next = lyrics == null ? -1 : lyrics.endOf(lineIndex);
 			long end = next >= 0 ? next : start + 4000; // last line: assume a few seconds
 			if (LyricScroll.hasTiming(start, end)) {
 				lyricOffset = LyricScroll.timedOffset(Math.round(lyricMs), start, end, maxOffset);

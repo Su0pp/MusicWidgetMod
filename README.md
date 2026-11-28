@@ -23,10 +23,13 @@ The jar ends up in `build/libs/music-widget-0.1.0.jar`. Put it in `mods/` with F
 
 ## Lyrics (Kaiku)
 On the **large** size, if Kaiku is running, the current lyric line is shown under the artist.
-Kaiku decides which line and word is being sung: the widget follows `kaiku --ctl watch status`
-(instant updates, with a slow `status` poll as a safety net) and fetches `kaiku --ctl lyrics` once
-per track for the words. With word timings the line is karaoke-style: sung words blue, the current
-word white, upcoming words dim. It is only shown when Kaiku is on the same track the widget shows.
+The widget fetches `kaiku --ctl lyrics` once per track (word-synced or line-synced songs) and works out
+the current line and word itself, every frame, from the line/word start times and a smoothed song clock,
+so quick lines and words are not skipped. `kaiku --ctl watch status` (pushed on every line change) plus a
+slow `status` poll (about once a second) keep the clock honest after pause/seek, and Kaiku's own reported
+line/word is used whenever the times disagree with it (e.g. a lyrics offset). With word timings the line is
+karaoke-style: sung words blue, the current word white, upcoming words dim. It is only shown when Kaiku is
+on the same track the widget shows.
 
 The current word fills from white to blue as it is sung (using the word start times from
 `kaiku --ctl lyrics`), and the progress bar grows in fractions of a pixel from a smoothed clock, so
@@ -38,9 +41,10 @@ slot (or scroll at a steady pace if the timing is unknown). Toggle it in the set
 set `kaikuPath` if `kaiku` is not on the PATH Minecraft was launched with.
 
 ## Settings screen
-Press **K** in game (rebindable under Controls > Music Widget) to open the settings screen:
-pick a corner, adjust the gap from the screen edges, choose the size (small/medium/large),
-and toggle album art or the whole widget. Changes apply and save immediately.
+Press **K** in game (rebindable under Controls > Music Widget), or click the settings button on the
+mod's entry in [Mod Menu](https://github.com/TerraformersMC/ModMenu) (optional; the mod works without it).
+It opens a screen where you can pick a corner, adjust the gap from the screen edges, choose the size
+(small/medium/large), and toggle album art, lyrics or the whole widget. Changes apply and save immediately.
 
 ## Config
 `config/musicwidget.json` is created on first launch. Position, art and enabled apply live when you

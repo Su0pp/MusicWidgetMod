@@ -12,10 +12,22 @@ base {
 	archivesName = project.archives_base_name
 }
 
+repositories {
+	maven {
+		name = 'Terraformers'
+		url = 'https://maven.terraformersmc.com/'
+	}
+}
+
 dependencies {
 	minecraft "com.mojang:minecraft:${project.minecraft_version}"
 	implementation "net.fabricmc:fabric-loader:${project.loader_version}"
 	implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+
+	// Mod Menu is only needed to compile the integration (compileOnly): the mod runs without it,
+	// and Mod Menu loads dev.musicwidget.ModMenuIntegration itself when it is installed.
+	// 26.x is unobfuscated, so this is plain compileOnly, not modCompileOnly.
+	compileOnly "com.terraformersmc:modmenu:${project.modmenu_version}"
 }
 
 processResources {

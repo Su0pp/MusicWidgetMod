@@ -29,10 +29,11 @@ import java.util.function.Consumer;
 public final class KaikuPoller {
 	/** What Kaiku reported: the track, the lyric line being sung ("" when none) and the word in it. */
 	public record State(String id, String title, String lyric, int lyricIndex, int lyricWord,
-			boolean wordSynced, String source, long positionMs, boolean playing, long sampledAt) {
+			boolean wordSynced, boolean synced, String source, long positionMs, boolean playing,
+			long sampledAt) {
 		/** Changes whenever different lyrics could have been loaded. */
 		public String key() {
-			return id + "|" + title + "|" + source + "|" + wordSynced;
+			return id + "|" + title + "|" + source + "|" + synced + "|" + wordSynced;
 		}
 
 		/** Playback position now, in ms, extrapolated from when this status was read. */
@@ -42,7 +43,51 @@ public final class KaikuPoller {
 	}
 
 	/** The word texts and start times (ms) of every line of one track's lyrics. */
-	public record Lyrics(String key, List<List<String>> words, List<Long> times, List<List<Long>> wordTimes) {
+	public record Lyrics(String key, List<List<String>> words, List<Long> times, List<List<Long>> wordTimes,
+			List<String> texts) {
+		/** Text of a line, or "" when unknown. */
+		public String textOf(int line) {
+			return line < 0 || line >= texts.size() ? "" : texts.get(line);
+		}
+
+		/**
+		 * The line being sung at the given position, worked out from the line start times: -1 before
+		 * the first line, and -2 when the lines carry no usable times (unsynced lyrics). Works with
+		 * every frame, so lines cannot be skipped however quickly they change.
+		 */
+		public int lineAt(double positionMs) {
+			int found = -1;
+			boolean any = false;
+			for (int i = 0; i < times.size(); i++) {
+				long t = times.get(i);
+				if (t < 0) {
+					continue;
+				}
+				any = true;
+				if (t <= positionMs) {
+					found = i;
+				} else {
+					break;
+				}
+			}
+			return any ? found : -2;
+		}
+
+		/**
+		 * Whether Kaiku's line at a reading agrees with our line times: the reading's position lies
+		 * within the line's time span, give or take {@code toleranceMs}. If not (an unknown lyrics
+		 * offset, say), the caller should trust Kaiku's line instead.
+		 */
+		public boolean lineAgrees(int line, long readingPositionMs, long toleranceMs) {
+			long start = startOf(line);
+			if (start < 0) {
+				return false;
+			}
+			long end = endOf(line); // -1 for the last line: it lasts until the song ends
+			return readingPositionMs >= start - toleranceMs
+					&& (end < 0 || readingPositionMs <= end + toleranceMs);
+		}
+
 		/** Words of the given line, or null when unknown or empty. */
 		public List<String> wordsOf(int line) {
 			if (line < 0 || line >= words.size()) {
@@ -60,6 +105,56 @@ public final class KaikuPoller {
 		/** Start time of the line after the given one in ms, or -1 when there is none. */
 		public long endOf(int line) {
 			return startOf(line + 1);
+		}
+
+		/**
+		 * The word being sung in a line at the given position, worked out from the word start times:
+		 * -1 before the first word, the number of words once the last one is over, and -2 when the
+		 * line has no usable word times. Unlike Kaiku's reported word, this changes with every
+		 * frame, so a run of very short words cannot be skipped.
+		 */
+		public int wordAt(int line, double positionMs) {
+			if (line < 0 || line >= wordTimes.size()) {
+				return -2;
+			}
+			List<Long> t = wordTimes.get(line);
+			if (t.isEmpty()) {
+				return -2;
+			}
+			for (long start : t) {
+				if (start < 0) {
+					return -2;
+				}
+			}
+			if (positionMs < t.get(0)) {
+				return -1;
+			}
+			int index = 0;
+			for (int i = 0; i < t.size(); i++) {
+				if (t.get(i) <= positionMs) {
+					index = i;
+				} else {
+					break;
+				}
+			}
+			if (index == t.size() - 1 && positionMs >= wordEnd(line, index)) {
+				return t.size();
+			}
+			return index;
+		}
+
+		/**
+		 * Whether Kaiku's word at a reading agrees with our word times: the position of that reading
+		 * lies within the word's time span, give or take {@code toleranceMs}. If it does not (say Kaiku
+		 * applies a lyrics offset we do not know about), the caller should trust Kaiku's word instead.
+		 */
+		public boolean agrees(int line, int word, long readingPositionMs, long toleranceMs) {
+			long start = wordStart(line, word);
+			long end = wordEnd(line, word);
+			if (start < 0 || end < 0) {
+				return false;
+			}
+			return readingPositionMs >= start - toleranceMs && readingPositionMs <= end + toleranceMs;
 		}
 
 		/** Start time of a word in ms, or -1 when unknown. */
@@ -197,9 +292,9 @@ public final class KaikuPoller {
 		}
 	}
 
-	/** Fetches the full lyrics when the track (or its lyrics) changed and they have word timings. */
+	/** Fetches the full lyrics once when the track (or its lyrics) changed and they carry timing. */
 	private void refreshLyrics(State s) throws IOException, InterruptedException {
-		if (!s.wordSynced()) {
+		if (!s.wordSynced() && !s.synced()) {
 			lyrics = null;
 			return;
 		}
@@ -297,6 +392,7 @@ public final class KaikuPoller {
 						integer(o, "lyricIndex"),
 						integer(o, "lyricWord"),
 						bool(o, "wordSynced"),
+						bool(o, "lyricsSynced"),
 						string(o, "lyricsSource"),
 						longValue(o, "position"),
 						bool(o, "playing"),
@@ -319,10 +415,12 @@ public final class KaikuPoller {
 			List<List<String>> all = new ArrayList<>();
 			List<Long> times = new ArrayList<>();
 			List<List<Long>> wordTimes = new ArrayList<>();
+			List<String> texts = new ArrayList<>();
 			for (JsonElement lineElement : linesElement.getAsJsonArray()) {
 				List<String> words = new ArrayList<>();
 				List<Long> starts = new ArrayList<>();
 				times.add(lineElement.isJsonObject() ? longValue(lineElement.getAsJsonObject(), "t") : -1L);
+				texts.add(lineElement.isJsonObject() ? string(lineElement.getAsJsonObject(), "text") : "");
 				if (lineElement.isJsonObject()) {
 					JsonElement wordsElement = lineElement.getAsJsonObject().get("words");
 					if (wordsElement != null && wordsElement.isJsonArray()) {
@@ -338,7 +436,7 @@ public final class KaikuPoller {
 				all.add(words);
 				wordTimes.add(starts);
 			}
-			return new Lyrics(key, all, times, wordTimes);
+			return new Lyrics(key, all, times, wordTimes, texts);
 		} catch (RuntimeException e) {
 			return null;
 		}
