@@ -2,6 +2,7 @@
 
 Client-side HUD widget: track title, artist, album art and a progress bar, always on screen.
 Works with any MPRIS player (Spotify, mpv, Firefox, SPlayer, ...) through `playerctl`.
+If several players are running (e.g. Firefox's own MPRIS and plasma-browser-integration) the widget picks the one that is playing and has the most info (artist, art), unless `player` is set.
 
 ## Requirements
 - Java 25, Fabric Loader 0.20.1+, Fabric API for 26.3

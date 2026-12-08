@@ -92,8 +92,9 @@ public final class MediaPoller {
 	private List<String> baseCommand() {
 		List<String> cmd = new ArrayList<>();
 		cmd.add(playerctl);
-		if (!player.isBlank()) {
-			cmd.add("--player=" + player);
+		String target = player.isBlank() ? chosen : player;
+		if (!target.isBlank()) {
+			cmd.add("--player=" + target);
 		}
 		return cmd;
 	}
@@ -136,8 +137,95 @@ public final class MediaPoller {
 				s.currentPositionMicros(now), s.lengthMicros(), !s.playing(), now);
 	}
 
+	/** The player picked on the last poll when none is configured (so the buttons control the same one). */
+	private volatile String chosen = "";
+
 	MediaState query() throws IOException, InterruptedException {
-		List<String> cmd = baseCommand();
+		if (!player.isBlank()) {
+			return queryOne(player);
+		}
+		// Several MPRIS players can be running at once (Firefox's own, plasma-browser-integration, a music
+		// player...). Firefox's own one reports little more than the title, so instead of taking whichever
+		// playerctl lists first, look at all of them and take the most useful one.
+		List<String> names = listPlayers();
+		MediaState best = null;
+		String bestName = "";
+		int bestScore = -1;
+		List<MediaState> all = new ArrayList<>();
+		for (String name : names) {
+			MediaState s = queryOne(name);
+			if (s == null) {
+				continue;
+			}
+			all.add(s);
+			int score = (s.playing() ? 100 : 0) + (s.artUrl().isEmpty() ? 0 : 2) + (s.artist().isEmpty() ? 0 : 1);
+			if (score > bestScore) {
+				best = s;
+				bestName = name;
+				bestScore = score;
+			}
+		}
+		chosen = bestName;
+		if (best == null) {
+			return null;
+		}
+		// Fill what the chosen player lacks from another player showing the same media. Titles differ
+		// between them (Firefox's own player says "Video - YouTube", plasma-browser-integration just
+		// "Video"), so a title that contains the other counts as the same. That way the full info
+		// still shows when the richer player reports Paused or briefly fails while Firefox's own says Playing.
+		String title = best.title();
+		String artist = best.artist();
+		String art = best.artUrl();
+		long pos = best.positionMicros();
+		long len = best.lengthMicros();
+		long sampled = best.sampledAtMillis();
+		for (MediaState o : all) {
+			if (o == best || !sameMedia(best.title(), o.title())) {
+				continue;
+			}
+			if (o.title().length() < title.length() && !o.title().isEmpty() && title.contains(o.title())) {
+				title = o.title();
+			}
+			if (artist.isEmpty()) {
+				artist = o.artist();
+			}
+			if (art.isEmpty()) {
+				art = o.artUrl();
+			}
+			if (len <= 0 && o.lengthMicros() > 0) {
+				len = o.lengthMicros();
+				pos = o.positionMicros();
+				sampled = o.sampledAtMillis();
+			}
+		}
+		return new MediaState(title, artist, art, pos, len, best.playing(), sampled);
+	}
+
+	private static boolean sameMedia(String a, String b) {
+		return !a.isEmpty() && !b.isEmpty() && (a.contains(b) || b.contains(a));
+	}
+
+	private List<String> listPlayers() throws IOException, InterruptedException {
+		Process process = new ProcessBuilder(playerctl, "-l").redirectError(ProcessBuilder.Redirect.DISCARD).start();
+		process.getOutputStream().close();
+		String out = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+		if (!process.waitFor(3, TimeUnit.SECONDS)) {
+			process.destroyForcibly();
+			return List.of();
+		}
+		List<String> names = new ArrayList<>();
+		for (String line : out.split("\\R")) {
+			if (!line.isBlank()) {
+				names.add(line.strip());
+			}
+		}
+		return names;
+	}
+
+	private MediaState queryOne(String name) throws IOException, InterruptedException {
+		List<String> cmd = new ArrayList<>();
+		cmd.add(playerctl);
+		cmd.add("--player=" + name);
 		cmd.add("metadata");
 		cmd.add("--format");
 		cmd.add(FORMAT);
@@ -152,7 +240,6 @@ public final class MediaPoller {
 			return null;
 		}
 		if (process.exitValue() != 0) {
-			// playerctl exits non-zero when no player is running.
 			return null;
 		}
 		return parse(out, System.currentTimeMillis());
