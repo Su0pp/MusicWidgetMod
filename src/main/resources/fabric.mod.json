@@ -4,8 +4,8 @@
 	"version": "${version}",
 	"name": "Music Widget",
 	"description": "Always-on HUD widget showing the currently playing track (title, artist, album art, progress bar) from any MPRIS media player on Linux.",
-	"authors": [],
-	"license": "MIT",
+	"authors": ["Su0pp"],
+	"license": "GPL-3.0-or-later",
 	"environment": "client",
 	"entrypoints": {
 		"client": [

@@ -1,72 +1,104 @@
-# Music Widget (Fabric, Minecraft 26.3, Linux)
+# Music Widget
 
-Client-side HUD widget: track title, artist, album art and a progress bar, always on screen.
-Works with any MPRIS player (Spotify, mpv, Firefox, SPlayer, ...) through `playerctl`.
-If several players are running (e.g. Firefox's own MPRIS and plasma-browser-integration) the widget picks the one that is playing and has the most info (artist, art), unless `player` is set.
+[![Build](https://github.com/Su0pp/music-widget-mod/actions/workflows/build.yml/badge.svg)](https://github.com/Su0pp/music-widget-mod/actions/workflows/build.yml)
+
+A client-side [Fabric](https://fabricmc.net/) mod for Minecraft Java **26.3** on **Linux** that keeps a
+small "now playing" widget on your HUD: title, artist, album art and a progress bar, with optional
+playback controls and karaoke-style lyrics from [Kaiku](#lyrics-kaiku).
+
+It works with any MPRIS media player (Spotify, mpv, Firefox/Chromium, SPlayer, ...) through `playerctl`.
+
+![The large widget with Kaiku lyrics](docs/screenshot.png)
+
+## Features
+- Always-on widget with bold title, artist, crisp album art, time and a smooth progress bar
+- Three sizes (small, medium, large), any corner, adjustable gap from the screen edges
+- Playback controls drawn right on the widget (press **J**), plus global keybinds
+- In-game settings screen (**K**), also reachable from [Mod Menu](https://modrinth.com/mod/modmenu)
+- Kaiku lyrics on the large size: word-by-word highlighting, smooth fill, scrolling for long lines
+- Handles several players at once (e.g. Firefox's own MPRIS and plasma-browser-integration) by
+  picking the one that is playing and has the most info
 
 ## Requirements
-- Java 25, Fabric Loader 0.20.1+, Fabric API for 26.3
-- `playerctl` installed (`sudo pacman -S playerctl` / `apt install playerctl`)
-- Minecraft must be launched from an environment where `playerctl` is on the PATH
-  (or set `playerctlPath` in the config to the full path)
+- Minecraft Java 26.3, Fabric Loader 0.20.1+, [Fabric API](https://modrinth.com/mod/fabric-api)
+- Linux with `playerctl` installed (`sudo pacman -S playerctl`, `sudo apt install playerctl`, ...)
+- Optional: [Mod Menu](https://modrinth.com/mod/modmenu) for a settings button in the mod list
+- Optional: Kaiku, for lyrics
 
-## Build
+Minecraft must be started from an environment where `playerctl` (and `kaiku`, if used) are on the
+`PATH`, or set `playerctlPath` / `kaikuPath` in the config to the full paths.
+
+## Installation
+Download the jar from the [Releases](https://github.com/Su0pp/music-widget-mod/releases) page and put it
+in your `.minecraft/mods/` folder together with Fabric API.
+
+Development builds of every commit are available from the
+[Actions](https://github.com/Su0pp/music-widget-mod/actions/workflows/build.yml) tab: open a run and
+download the `music-widget` artifact (you need to be signed in to GitHub).
+
+## Building
+Requires JDK 25.
 ```
-gradle wrapper --gradle-version 9.2   # once, if there is no gradlew yet
 ./gradlew build
 ```
-The jar ends up in `build/libs/music-widget-0.1.0.jar`. Put it in `mods/` with Fabric API.
+The jar ends up in `build/libs/`.
+
+GitHub Actions builds every push and pull request. Pushing a tag starting with `v` (for example
+`git tag v0.1.0 && git push origin v0.1.0`) also creates a release with the jar attached.
 
 ## Controls
-- **F7 / F8 / F9**: previous / play-pause / next, from anywhere in game (rebindable)
-- **J**: shows clickable |< > >| buttons right on the widget (and frees the mouse cursor);
-  press J again or Escape to hide them
+| Key | Action |
+|---|---|
+| **K** | Open the settings screen |
+| **J** | Show/hide the \|< > >\| buttons on the widget (frees the mouse cursor); J or Escape hides them |
+| **F7 / F8 / F9** | Previous / play-pause / next, from anywhere in game |
 
-## Lyrics (Kaiku)
-On the **large** size, if Kaiku is running, the current lyric line is shown under the artist.
-The widget fetches `kaiku --ctl lyrics` once per track (word-synced or line-synced songs) and works out
-the current line and word itself, every frame, from the line/word start times and a smoothed song clock,
-so quick lines and words are not skipped. `kaiku --ctl watch status` (pushed on every line change) plus a
-slow `status` poll (about once a second) keep the clock honest after pause/seek, and Kaiku's own reported
-line/word is used whenever the times disagree with it (e.g. a lyrics offset). With word timings the line is
-karaoke-style: sung words blue, the current word white, upcoming words dim. It is only shown when Kaiku is
-on the same track the widget shows.
-
-The current word fills from white to blue as it is sung (using the word start times from
-`kaiku --ctl lyrics`), and the progress bar grows in fractions of a pixel from a smoothed clock, so
-both move evenly rather than in steps.
-
-Lines wider than the widget scroll instead of being cut off: word-synced lines follow the word being
-sung (easing between words), and lines that only have a start time sweep across over their own time
-slot (or scroll at a steady pace if the timing is unknown). Toggle it in the settings screen (`showLyrics`);
-set `kaikuPath` if `kaiku` is not on the PATH Minecraft was launched with.
+All keys can be rebound under Options > Controls > Music Widget.
 
 ## Settings screen
-Press **K** in game (rebindable under Controls > Music Widget), or click the settings button on the
-mod's entry in [Mod Menu](https://github.com/TerraformersMC/ModMenu) (optional; the mod works without it).
-It opens a screen where you can pick a corner, adjust the gap from the screen edges, choose the size
-(small/medium/large), and toggle album art, lyrics or the whole widget. Changes apply and save immediately.
+Pick a corner, adjust the gap from the screen edges, choose the size and toggle album art, lyrics or
+the whole widget. Changes apply and save immediately.
+
+## Lyrics (Kaiku)
+On the **large** size, if Kaiku is running and playing the same track, the current lyric line is shown
+under the artist.
+
+The widget fetches `kaiku --ctl lyrics` once per track and works out the current line and word itself
+every frame from the line and word start times and a smoothed song clock, so quick lines and words are
+never skipped. `kaiku --ctl watch status` (pushed on every line change) and a `status` poll about once
+a second keep the clock in sync after pausing or seeking. If the times disagree with what Kaiku itself
+reports (for example because of a lyrics offset), Kaiku's line and word are used instead.
+
+- **Word-synced lyrics** are karaoke-style: sung words in the accent colour, the current word filling
+  from white to the accent colour as it is sung, upcoming words dimmed.
+- **Long lines** scroll instead of being cut off: word-synced lines follow the word being sung, lines
+  with only a start time sweep across during their own time slot, and untimed lines scroll at a steady pace.
 
 ## Config
-`config/musicwidget.json` is created on first launch. Position, art and enabled apply live when you
-save the file; `player`, `playerctlPath` and `pollMillis` need a restart:
+`config/musicwidget.json` is created on first launch. Most options are easier to change in the
+settings screen; edits to the file apply live, except `player`, `playerctlPath`, `kaikuPath` and
+`pollMillis`, which need a restart.
 
-| key | meaning |
+| Key | Meaning |
 |---|---|
-| `enabled` | turn the widget off entirely |
-| `showArt` | show album art |
+| `enabled` | Turn the widget off entirely |
+| `showArt` | Show album art |
 | `size` | `small`, `medium` (default) or `large` |
 | `anchor` | `top_left`, `top_right`, `bottom_left` or `bottom_right` (default) |
-| `offsetX`, `offsetY` | gap in GUI pixels between the widget and the edges named by the anchor |
-| `player` | restrict to one player, e.g. `"spotify"`; empty = playerctl's default |
-| `playerctlPath` | path to the binary |
-| `pollMillis` | how often to poll (minimum 250) |
+| `offsetX`, `offsetY` | Gap in GUI pixels between the widget and the edges named by the anchor |
+| `showLyrics` | Show Kaiku lyrics on the large size |
+| `player` | Restrict to one player, e.g. `"spotify"`; empty = pick automatically |
+| `playerctlPath` | Path to the `playerctl` binary |
+| `kaikuPath` | Path to the `kaiku` binary |
+| `pollMillis` | How often to poll `playerctl` in ms (minimum 250) |
 
-## Status
-The metadata parsing and progress maths (`MediaPoller.parse`, `MediaState`) are tested.
-The Minecraft-facing code (`MusicWidgetClient`, `ArtTexture`, build files) was written against
-the Fabric 26.2 docs and has not been compiled against the real 26.3 jars. Likely spots to
-adjust if the compiler complains:
-- `GuiGraphicsExtractor.text(...)` / `.blit(...)` / `.fill(...)` / `.guiWidth()` signatures
-- `DynamicTexture` constructor and `TextureManager.register/release`
-- Loom plugin id and version in `build.gradle` / `gradle.properties` (see fabricmc.net/develop)
+## Troubleshooting
+- **Nothing shows:** check that `playerctl metadata` works in a terminal, and that Minecraft was launched
+  from an environment where `playerctl` is on the `PATH`.
+- **Wrong player, or missing artist/art:** run `playerctl -l` to see which players are running, then
+  `playerctl -p <name> metadata` to see what each one reports. Set `player` in the config to force one.
+- **No lyrics:** lyrics only appear on the large size, with `showLyrics` on and Kaiku playing the same
+  track. `kaiku --ctl status` should work from the terminal.
+
+## License
+Licensed under the [GNU General Public License v3.0 or later](LICENSE).

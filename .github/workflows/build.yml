@@ -1,0 +1,51 @@
+name: Build
+
+# Builds the mod on every push and pull request and uploads the jar as a workflow artifact.
+# Pushing a tag like v0.1.0 also creates a GitHub release with the jar attached.
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write # needed to create releases on tags
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      # Caches Gradle and Loom's Minecraft downloads between runs, and checks the wrapper jar.
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Build
+        run: |
+          chmod +x gradlew
+          ./gradlew build
+
+      - name: Remove sources jar
+        run: rm -f build/libs/*-sources.jar
+
+      - name: Upload jar
+        uses: actions/upload-artifact@v5
+        with:
+          name: music-widget
+          path: build/libs/*.jar
+          if-no-files-found: error
+
+      - name: Create release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v3
+        with:
+          files: build/libs/*.jar
+          generate_release_notes: true
