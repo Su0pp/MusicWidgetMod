@@ -1,7 +1,8 @@
 name: Build
 
-# Builds the mod on every push and pull request and uploads the jar as a workflow artifact.
-# Pushing a tag like v0.1.0 also creates a GitHub release with the jar attached.
+# Every push and pull request: build the mod and upload the jar as a workflow artifact.
+# Every push to the default branch that builds successfully: publish it as a GitHub release.
+# Pushing a tag like v0.2.0 also builds and publishes a release under that tag.
 on:
   push:
     branches: ["**"]
@@ -9,12 +10,13 @@ on:
   pull_request:
   workflow_dispatch:
 
-permissions:
-  contents: write # needed to create releases on tags
-
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v6
 
@@ -33,6 +35,10 @@ jobs:
           chmod +x gradlew
           ./gradlew build
 
+      - name: Read mod version
+        id: version
+        run: echo "version=$(grep '^mod_version=' gradle.properties | cut -d= -f2 | tr -d '[:space:]')" >> "$GITHUB_OUTPUT"
+
       - name: Remove sources jar
         run: rm -f build/libs/*-sources.jar
 
@@ -43,9 +49,43 @@ jobs:
           path: build/libs/*.jar
           if-no-files-found: error
 
+  # Only runs when the build job passed, and never for pull requests or other branches.
+  release:
+    needs: build
+    if: >-
+      github.event_name == 'push' && (
+        startsWith(github.ref, 'refs/tags/v') ||
+        github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+      )
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the release and its tag
+    steps:
+      - name: Download jar
+        uses: actions/download-artifact@v5
+        with:
+          name: music-widget
+          path: dist
+
+      # A pushed tag is used as-is; a branch push gets its own tag from the mod version and the run number,
+      # e.g. v0.1.0-build.12, so every successful build is a separate release.
+      - name: Pick tag
+        id: tag
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            echo "tag=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+            echo "name=Music Widget ${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=v${{ needs.build.outputs.version }}-build.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+            echo "name=Music Widget ${{ needs.build.outputs.version }} (build ${{ github.run_number }})" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Create release
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v3
         with:
-          files: build/libs/*.jar
+          tag_name: ${{ steps.tag.outputs.tag }}
+          name: ${{ steps.tag.outputs.name }}
+          target_commitish: ${{ github.sha }}
+          files: dist/*.jar
           generate_release_notes: true
+          fail_on_unmatched_files: true

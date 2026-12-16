@@ -43,8 +43,10 @@ Requires JDK 25.
 ```
 The jar ends up in `build/libs/`.
 
-GitHub Actions builds every push and pull request. Pushing a tag starting with `v` (for example
-`git tag v0.1.0 && git push origin v0.1.0`) also creates a release with the jar attached.
+GitHub Actions builds every push and pull request. Every push to the main branch that builds
+successfully is published as a release (tagged like `v0.1.0-build.12`, from `mod_version` in
+`gradle.properties` and the run number). Pushing your own tag starting with `v` (for example
+`git tag v0.2.0 && git push origin v0.2.0`) publishes a release under that tag instead.
 
 ## Controls
 | Key | Action |
